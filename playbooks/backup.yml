@@ -30,7 +30,6 @@
         mode: "0750"
       loop:
         - "{{ pg_backup_dir }}"
-        - "{{ pg_backup_dir }}/physical"
         - "{{ pg_backup_dir }}/logical"
 
     - name: Resolve backup mount point from gathered facts
@@ -91,61 +90,13 @@
         target_opts: "--clean --if-exists"
       loop: "{{ pg_target_dbs }}"
 
-    - name: Capture online physical data directory snapshot with native backup mode
-      block:
-        - name: Start PostgreSQL online backup mode
-          become_user: postgres
-          community.postgresql.postgresql_query:
-            login_db: postgres
-            login_port: "{{ pg_port }}"
-            query: "SELECT pg_backup_start('aap_backup_{{ pg_backup_ts }}', true);"
-
-        - name: Archive PostgreSQL data directory using native archive module
-          community.general.archive:
-            path: "{{ pg_data_dir }}"
-            dest: "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.tar.gz"
-            format: gz
-            owner: postgres
-            group: postgres
-            mode: "0640"
-            exclude_path:
-              - "{{ pg_data_dir }}/pg_wal"
-              - "{{ pg_data_dir }}/postmaster.pid"
-              - "{{ pg_data_dir }}/postmaster.opts"
-              - "{{ pg_data_dir }}/pg_dynshmem/*"
-              - "{{ pg_data_dir }}/pg_notify/*"
-              - "{{ pg_data_dir }}/pg_replslot/*"
-              - "{{ pg_data_dir }}/pg_serial/*"
-              - "{{ pg_data_dir }}/pg_snapshots/*"
-              - "{{ pg_data_dir }}/pg_stat_tmp/*"
-              - "{{ pg_data_dir }}/pg_subtrans/*"
-      always:
-        - name: Stop PostgreSQL online backup mode and capture backup label
-          become_user: postgres
-          community.postgresql.postgresql_query:
-            login_db: postgres
-            login_port: "{{ pg_port }}"
-            query: "SELECT lsn, labelfile FROM pg_backup_stop();"
-          register: pg_backup_stop_result
-
-        - name: Write backup_label file alongside physical archive
-          ansible.builtin.copy:
-            content: "{{ pg_backup_stop_result.query_result[0].labelfile }}"
-            dest: "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.backup_label"
-            owner: postgres
-            group: postgres
-            mode: "0640"
-          when: pg_backup_stop_result.query_result is defined
-
-    - name: Verify physical archive and backup_label exist and are non-empty
+    - name: Verify compressed dump files exist and are non-empty
       ansible.builtin.stat:
-        path: "{{ item }}"
-      loop:
-        - "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.tar.gz"
-        - "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.backup_label"
+        path: "{{ pg_backup_dir }}/logical/{{ item }}_{{ pg_backup_ts }}.sql.gz"
+      loop: "{{ pg_target_dbs }}"
       register: pg_backup_artifacts
 
-    - name: Assert physical backup artifacts are valid
+    - name: Assert all database dump archives are valid
       ansible.builtin.assert:
         that:
           - item.stat.exists
@@ -155,11 +106,9 @@
       loop_control:
         label: "{{ item.item }}"
 
-    - name: Find physical and logical backup files older than retention window
+    - name: Find logical backup files older than retention window
       ansible.builtin.find:
-        paths:
-          - "{{ pg_backup_dir }}/physical"
-          - "{{ pg_backup_dir }}/logical"
+        paths: "{{ pg_backup_dir }}/logical"
         file_type: file
         age: "{{ pg_backup_retention_days }}d"
       register: pg_old_backups
@@ -177,6 +126,5 @@
         msg:
           - "Backup Timestamp: {{ pg_backup_ts }}"
           - "Databases Dumped: {{ pg_target_dbs }}"
-          - "Physical Archive: {{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.tar.gz"
-          - "Stop LSN: {{ pg_backup_stop_result.query_result[0].lsn }}"
+          - "Backup Directory: {{ pg_backup_dir }}/logical"
           - "Expired Files Purged: {{ pg_old_backups.files | length }}"
