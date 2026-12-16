@@ -1,0 +1,53 @@
+---
+- name: PostgreSQL 16 Day-2 Health Check
+  hosts: postgres_servers
+  gather_facts: true
+  become: true
+
+  tasks:
+    - name: Verify postgresql-16 systemd service is active and enabled
+      ansible.builtin.systemd:
+        name: "{{ pg_service_name }}"
+        state: started
+        enabled: true
+      check_mode: true
+      register: pg_service_status
+
+    - name: Verify WAL mount and pg_wal symlink integrity
+      ansible.builtin.stat:
+        path: "{{ pg_data_dir }}/pg_wal"
+      register: pg_wal_link
+
+    - name: Assert pg_wal points to dedicated WAL volume
+      ansible.builtin.assert:
+        that:
+          - pg_wal_link.stat.islnk is defined and pg_wal_link.stat.islnk
+          - pg_wal_link.stat.lnk_source == pg_wal_dir
+        fail_msg: "pg_wal is not symlinked to {{ pg_wal_dir }}!"
+        success_msg: "pg_wal symlink verified -> {{ pg_wal_dir }}"
+
+    - name: Check disk usage on data and WAL volumes
+      ansible.builtin.shell: |
+        df -P {{ pg_data_dir }} {{ pg_wal_dir }} | awk 'NR>1 {print $6 ": " $5}'
+      changed_when: false
+      register: pg_disk_usage
+
+    - name: Query PostgreSQL version, uptime, and active connections
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: postgres
+        query: |
+          SELECT
+            version() AS pg_version,
+            pg_postmaster_start_time() AS started_at,
+            count(*) AS active_sessions
+          FROM pg_stat_activity;
+      register: pg_db_health
+
+    - name: Display PostgreSQL Day-2 Health Report
+      ansible.builtin.debug:
+        msg:
+          - "Service ({{ pg_service_name }}): {{ pg_service_status.status.ActiveState }}"
+          - "Storage Usage: {{ pg_disk_usage.stdout_lines }}"
+          - "Database Metrics: {{ pg_db_health.query_result[0] }}"
+
