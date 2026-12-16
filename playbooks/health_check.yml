@@ -1,6 +1,6 @@
 ---
 - name: PostgreSQL 16 Day-2 Health Check
-  hosts: postgres_servers
+  hosts: all
   gather_facts: true
   become: true
 
