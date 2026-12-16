@@ -26,16 +26,44 @@
         fail_msg: "pg_wal is not symlinked to {{ pg_wal_dir }}!"
         success_msg: "pg_wal symlink verified -> {{ pg_wal_dir }}"
 
-    - name: Check disk usage on data and WAL volumes
-      ansible.builtin.shell: |
-        df -P {{ pg_data_dir }} {{ pg_wal_dir }} | awk 'NR>1 {print $6 ": " $5}'
-      changed_when: false
-      register: pg_disk_usage
+    - name: Resolve data and WAL mount points from gathered facts
+      ansible.builtin.set_fact:
+        pg_data_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', pg_data_dir)
+            | sort(attribute='mount')
+            | last
+          }}
+        pg_wal_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', pg_wal_dir)
+            | sort(attribute='mount')
+            | last
+          }}
+
+    - name: Calculate data and WAL volume utilization percentages
+      ansible.builtin.set_fact:
+        pg_data_used_pct: "{{ (((pg_data_mount.size_total - pg_data_mount.size_available) / pg_data_mount.size_total) * 100) | round(1) }}"
+        pg_wal_used_pct: "{{ (((pg_wal_mount.size_total - pg_wal_mount.size_available) / pg_wal_mount.size_total) * 100) | round(1) }}"
+
+    - name: Assert data and WAL volumes are below utilization threshold
+      ansible.builtin.assert:
+        that:
+          - (pg_data_used_pct | float) < pg_wal_disk_warn_pct
+          - (pg_wal_used_pct | float) < pg_wal_disk_warn_pct
+        fail_msg: "Disk usage exceeded {{ pg_wal_disk_warn_pct }}% threshold (Data: {{ pg_data_used_pct }}%, WAL: {{ pg_wal_used_pct }}%)"
+        success_msg: >-
+          Storage within threshold
+          (Data on {{ pg_data_mount.mount }}: {{ pg_data_used_pct }}%,
+          WAL on {{ pg_wal_mount.mount }}: {{ pg_wal_used_pct }}%)
 
     - name: Query PostgreSQL version, uptime, and active connections
+      become: true
       become_user: postgres
       community.postgresql.postgresql_query:
-        db: postgres
+        login_db: postgres
         query: |
           SELECT
             version() AS pg_version,
@@ -48,6 +76,6 @@
       ansible.builtin.debug:
         msg:
           - "Service ({{ pg_service_name }}): {{ pg_service_status.status.ActiveState }}"
-          - "Storage Usage: {{ pg_disk_usage.stdout_lines }}"
+          - "Data Volume ({{ pg_data_mount.mount }}): {{ pg_data_used_pct }}% used ({{ (pg_data_mount.size_available / 1073741824) | round(2) }} GiB free)"
+          - "WAL Volume ({{ pg_wal_mount.mount }}): {{ pg_wal_used_pct }}% used ({{ (pg_wal_mount.size_available / 1073741824) | round(2) }} GiB free)"
           - "Database Metrics: {{ pg_db_health.query_result[0] }}"
-
