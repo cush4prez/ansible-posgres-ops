@@ -63,11 +63,10 @@
           WAL on {{ pg_wal_mount.mount }}: {{ pg_wal_used_pct }}%)
 
     - name: Query PostgreSQL version, uptime, and active connections
-      become: true
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: postgres
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         query: |
           SELECT
             version() AS pg_version,

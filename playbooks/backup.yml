@@ -59,11 +59,10 @@
         pg_backup_ts: "{{ ansible_facts['date_time']['date'] }}_{{ ansible_facts['date_time']['hour'] }}{{ ansible_facts['date_time']['minute'] }}"
 
     - name: Discover all active non-template databases for logical backup
-      become: true
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: postgres
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         query: |
           SELECT datname
           FROM pg_database
@@ -83,11 +82,10 @@
           }}
 
     - name: Run native compressed logical dumps per database
-      become: true
       become_user: postgres
       community.postgresql.postgresql_db:
         name: "{{ item }}"
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         state: dump
         target: "{{ pg_backup_dir }}/logical/{{ item }}_{{ pg_backup_ts }}.sql.gz"
         target_opts: "--clean --if-exists"
@@ -96,11 +94,10 @@
     - name: Capture online physical data directory snapshot with native backup mode
       block:
         - name: Start PostgreSQL online backup mode
-          become: true
           become_user: postgres
           community.postgresql.postgresql_query:
             login_db: postgres
-            port: "{{ pg_port }}"
+            login_port: "{{ pg_port }}"
             query: "SELECT pg_backup_start('aap_backup_{{ pg_backup_ts }}', true);"
 
         - name: Archive PostgreSQL data directory using native archive module
@@ -124,11 +121,10 @@
               - "{{ pg_data_dir }}/pg_subtrans/*"
       always:
         - name: Stop PostgreSQL online backup mode and capture backup label
-          become: true
           become_user: postgres
           community.postgresql.postgresql_query:
             login_db: postgres
-            port: "{{ pg_port }}"
+            login_port: "{{ pg_port }}"
             query: "SELECT lsn, labelfile FROM pg_backup_stop();"
           register: pg_backup_stop_result
 

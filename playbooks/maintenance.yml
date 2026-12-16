@@ -26,7 +26,7 @@
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: postgres
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         query: |
           SELECT datname
           FROM pg_database
@@ -50,7 +50,7 @@
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: postgres
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         query: |
           SELECT
             schemaname || '.' || relname AS table_name,
@@ -68,7 +68,7 @@
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: "{{ item }}"
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         autocommit: true
         query: "VACUUM (ANALYZE);"
       loop: "{{ pg_target_dbs }}"
@@ -79,7 +79,7 @@
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: postgres
-        port: "{{ pg_port }}"
+        login_port: "{{ pg_port }}"
         query: |
           SELECT
             count(*) FILTER (WHERE state = 'idle in transaction') AS idle_in_tx_count,
