@@ -1,0 +1,18 @@
+---
+pg_version: "16"
+pg_service_name: "postgresql-16"
+pg_data_dir: "/var/lib/pgsql/16/data"
+pg_wal_dir: "/var/lib/pgsql/wal/pgwal"
+pg_port: 5432
+pg_wal_disk_warn_pct: 80
+
+# Backup settings
+pg_backup_dir: "/var/lib/pgsql/backups"
+pg_backup_retention_days: 7
+pg_backup_min_free_pct: 20
+
+# Maintenance settings
+pg_dead_tuple_report_limit: 10
+pg_excluded_dbs:
+  - template0
+  - template1

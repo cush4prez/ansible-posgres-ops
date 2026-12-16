@@ -1,7 +1,0 @@
----
-pg_version: "16"
-pg_service_name: "postgresql-16"
-pg_data_dir: "/var/lib/pgsql/16/data"
-pg_wal_dir: "/var/lib/pgsql/wal/pgwal"
-pg_port: 5432
-pg_wal_disk_warn_pct: 80

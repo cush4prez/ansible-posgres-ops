@@ -4,6 +4,9 @@
   gather_facts: true
   become: true
 
+  vars_files:
+    - ../vars/postgres_defaults.yml
+
   tasks:
     - name: Verify postgresql-16 systemd service is active and enabled
       ansible.builtin.systemd:
@@ -64,6 +67,7 @@
       become_user: postgres
       community.postgresql.postgresql_query:
         login_db: postgres
+        port: "{{ pg_port }}"
         query: |
           SELECT
             version() AS pg_version,

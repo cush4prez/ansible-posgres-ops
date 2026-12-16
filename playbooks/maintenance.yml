@@ -1,0 +1,96 @@
+---
+- name: PostgreSQL 16 Day-2 Maintenance (VACUUM and ANALYZE)
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars_files:
+    - ../vars/postgres_defaults.yml
+
+  tasks:
+    - name: Verify postgresql-16 service is active
+      ansible.builtin.systemd:
+        name: "{{ pg_service_name }}"
+        state: started
+      check_mode: true
+      register: pg_svc_check
+
+    - name: Assert PostgreSQL service is active before maintenance
+      ansible.builtin.assert:
+        that:
+          - pg_svc_check.status.ActiveState == "active"
+        fail_msg: "{{ pg_service_name }} is not active; aborting maintenance."
+
+    - name: Discover all active non-template databases
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        port: "{{ pg_port }}"
+        query: |
+          SELECT datname
+          FROM pg_database
+          WHERE datistemplate = false
+            AND datallowconn = true
+          ORDER BY datname;
+      register: pg_db_list
+
+    - name: Build target database list
+      ansible.builtin.set_fact:
+        pg_target_dbs: >-
+          {{
+            pg_db_list.query_result
+            | map(attribute='datname')
+            | reject('in', pg_excluded_dbs)
+            | list
+          }}
+
+    - name: Capture top tables by dead tuples prior to VACUUM
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        port: "{{ pg_port }}"
+        query: |
+          SELECT
+            schemaname || '.' || relname AS table_name,
+            n_live_tup AS live_tuples,
+            n_dead_tup AS dead_tuples,
+            COALESCE(last_autovacuum::text, 'never') AS last_autovacuum,
+            COALESCE(last_autoanalyze::text, 'never') AS last_autoanalyze
+          FROM pg_stat_user_tables
+          ORDER BY n_dead_tup DESC
+          LIMIT {{ pg_dead_tuple_report_limit }};
+      register: pg_pre_vacuum_stats
+
+    - name: Run VACUUM (ANALYZE) across all target databases
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: "{{ item }}"
+        port: "{{ pg_port }}"
+        autocommit: true
+        query: "VACUUM (ANALYZE);"
+      loop: "{{ pg_target_dbs }}"
+      register: pg_vacuum_results
+
+    - name: Check longest-running active transactions and idle-in-transaction sessions
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        port: "{{ pg_port }}"
+        query: |
+          SELECT
+            count(*) FILTER (WHERE state = 'idle in transaction') AS idle_in_tx_count,
+            COALESCE(MAX(EXTRACT(EPOCH FROM (now() - xact_start)))::int, 0) AS oldest_tx_seconds
+          FROM pg_stat_activity
+          WHERE pid <> pg_backend_pid();
+      register: pg_tx_health
+
+    - name: Display PostgreSQL Day-2 Maintenance Report
+      ansible.builtin.debug:
+        msg:
+          - "Databases Maintained (VACUUM ANALYZE): {{ pg_target_dbs }}"
+          - "Top Dead-Tuple Tables (Pre-Vacuum): {{ pg_pre_vacuum_stats.query_result }}"
+          - "Session Health: {{ pg_tx_health.query_result[0] }}"

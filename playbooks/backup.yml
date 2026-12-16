@@ -1,0 +1,186 @@
+---
+- name: PostgreSQL 16 Day-2 Native Backup and Retention
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars_files:
+    - ../vars/postgres_defaults.yml
+
+  tasks:
+    - name: Verify postgresql-16 service is running before backup
+      ansible.builtin.systemd:
+        name: "{{ pg_service_name }}"
+        state: started
+      check_mode: true
+      register: pg_svc_check
+
+    - name: Assert PostgreSQL service is active
+      ansible.builtin.assert:
+        that:
+          - pg_svc_check.status.ActiveState == "active"
+        fail_msg: "{{ pg_service_name }} is not active; aborting backup."
+
+    - name: Ensure backup directory structure exists with postgres ownership
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0750"
+      loop:
+        - "{{ pg_backup_dir }}"
+        - "{{ pg_backup_dir }}/physical"
+        - "{{ pg_backup_dir }}/logical"
+
+    - name: Resolve backup mount point from gathered facts
+      ansible.builtin.set_fact:
+        pg_backup_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', pg_backup_dir)
+            | sort(attribute='mount')
+            | last
+          }}
+
+    - name: Calculate free space percentage on backup mount
+      ansible.builtin.set_fact:
+        pg_backup_free_pct: "{{ ((pg_backup_mount.size_available / pg_backup_mount.size_total) * 100) | round(1) }}"
+
+    - name: Assert backup volume has sufficient free space
+      ansible.builtin.assert:
+        that:
+          - (pg_backup_free_pct | float) >= pg_backup_min_free_pct
+        fail_msg: "Backup mount {{ pg_backup_mount.mount }} only has {{ pg_backup_free_pct }}% free (minimum required: {{ pg_backup_min_free_pct }}%)."
+        success_msg: "Backup mount {{ pg_backup_mount.mount }} verified ({{ pg_backup_free_pct }}% free)."
+
+    - name: Set timestamp for current backup run
+      ansible.builtin.set_fact:
+        pg_backup_ts: "{{ ansible_facts['date_time']['date'] }}_{{ ansible_facts['date_time']['hour'] }}{{ ansible_facts['date_time']['minute'] }}"
+
+    - name: Discover all active non-template databases for logical backup
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        port: "{{ pg_port }}"
+        query: |
+          SELECT datname
+          FROM pg_database
+          WHERE datistemplate = false
+            AND datallowconn = true
+          ORDER BY datname;
+      register: pg_db_list
+
+    - name: Build target database list
+      ansible.builtin.set_fact:
+        pg_target_dbs: >-
+          {{
+            pg_db_list.query_result
+            | map(attribute='datname')
+            | reject('in', pg_excluded_dbs)
+            | list
+          }}
+
+    - name: Run native compressed logical dumps per database
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: "{{ item }}"
+        port: "{{ pg_port }}"
+        state: dump
+        target: "{{ pg_backup_dir }}/logical/{{ item }}_{{ pg_backup_ts }}.sql.gz"
+        target_opts: "--clean --if-exists"
+      loop: "{{ pg_target_dbs }}"
+
+    - name: Capture online physical data directory snapshot with native backup mode
+      block:
+        - name: Start PostgreSQL online backup mode
+          become: true
+          become_user: postgres
+          community.postgresql.postgresql_query:
+            login_db: postgres
+            port: "{{ pg_port }}"
+            query: "SELECT pg_backup_start('aap_backup_{{ pg_backup_ts }}', true);"
+
+        - name: Archive PostgreSQL data directory using native archive module
+          community.general.archive:
+            path: "{{ pg_data_dir }}"
+            dest: "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.tar.gz"
+            format: gz
+            owner: postgres
+            group: postgres
+            mode: "0640"
+            exclude_path:
+              - "{{ pg_data_dir }}/pg_wal"
+              - "{{ pg_data_dir }}/postmaster.pid"
+              - "{{ pg_data_dir }}/postmaster.opts"
+              - "{{ pg_data_dir }}/pg_dynshmem/*"
+              - "{{ pg_data_dir }}/pg_notify/*"
+              - "{{ pg_data_dir }}/pg_replslot/*"
+              - "{{ pg_data_dir }}/pg_serial/*"
+              - "{{ pg_data_dir }}/pg_snapshots/*"
+              - "{{ pg_data_dir }}/pg_stat_tmp/*"
+              - "{{ pg_data_dir }}/pg_subtrans/*"
+      always:
+        - name: Stop PostgreSQL online backup mode and capture backup label
+          become: true
+          become_user: postgres
+          community.postgresql.postgresql_query:
+            login_db: postgres
+            port: "{{ pg_port }}"
+            query: "SELECT lsn, labelfile FROM pg_backup_stop();"
+          register: pg_backup_stop_result
+
+        - name: Write backup_label file alongside physical archive
+          ansible.builtin.copy:
+            content: "{{ pg_backup_stop_result.query_result[0].labelfile }}"
+            dest: "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.backup_label"
+            owner: postgres
+            group: postgres
+            mode: "0640"
+          when: pg_backup_stop_result.query_result is defined
+
+    - name: Verify physical archive and backup_label exist and are non-empty
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.tar.gz"
+        - "{{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.backup_label"
+      register: pg_backup_artifacts
+
+    - name: Assert physical backup artifacts are valid
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.size > 0
+        fail_msg: "Backup artifact {{ item.item }} is missing or empty!"
+      loop: "{{ pg_backup_artifacts.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Find physical and logical backup files older than retention window
+      ansible.builtin.find:
+        paths:
+          - "{{ pg_backup_dir }}/physical"
+          - "{{ pg_backup_dir }}/logical"
+        file_type: file
+        age: "{{ pg_backup_retention_days }}d"
+      register: pg_old_backups
+
+    - name: Remove expired backup files
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ pg_old_backups.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Display PostgreSQL Day-2 Native Backup Summary
+      ansible.builtin.debug:
+        msg:
+          - "Backup Timestamp: {{ pg_backup_ts }}"
+          - "Databases Dumped: {{ pg_target_dbs }}"
+          - "Physical Archive: {{ pg_backup_dir }}/physical/pgdata_{{ pg_backup_ts }}.tar.gz"
+          - "Stop LSN: {{ pg_backup_stop_result.query_result[0].lsn }}"
+          - "Expired Files Purged: {{ pg_old_backups.files | length }}"
