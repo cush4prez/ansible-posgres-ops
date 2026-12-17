@@ -1,0 +1,83 @@
+---
+- name: PostgreSQL 16 Provision Database, User, and Schema
+  hosts: all
+  gather_facts: false
+  become: true
+
+  vars_files:
+    - ../vars/postgres_defaults.yml
+
+  vars:
+    # Override these via AAP Survey or extra_vars at launch
+    app_db_name: "appdb"
+    app_db_user: "appuser"
+    app_db_password: "ChangeMeInVault!"
+    create_sample_table: true
+
+  tasks:
+    - name: Create application database
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: "{{ app_db_name }}"
+        login_port: "{{ pg_port }}"
+        state: present
+
+    - name: Create application role/user
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_user:
+        name: "{{ app_db_user }}"
+        password: "{{ app_db_password }}"
+        login_port: "{{ pg_port }}"
+        state: present
+      no_log: true
+
+    - name: Grant database privileges to application user
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_privs:
+        login_db: "{{ app_db_name }}"
+        login_port: "{{ pg_port }}"
+        roles: "{{ app_db_user }}"
+        type: database
+        privs: ALL
+
+    - name: Grant public schema usage and create privileges
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_privs:
+        login_db: "{{ app_db_name }}"
+        login_port: "{{ pg_port }}"
+        roles: "{{ app_db_user }}"
+        schema: public
+        type: schema
+        privs: ALL
+
+    - name: Create sample table idempotently
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: "{{ app_db_name }}"
+        login_port: "{{ pg_port }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS app_metadata (
+            id SERIAL PRIMARY KEY,
+            env_name VARCHAR(50) UNIQUE NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          );
+      when: create_sample_table | bool
+
+    - name: Seed initial entry idempotently
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: "{{ app_db_name }}"
+        login_port: "{{ pg_port }}"
+        query: |
+          INSERT INTO app_metadata (env_name)
+          VALUES (%s)
+          ON CONFLICT (env_name) DO NOTHING;
+        positional_args:
+          - "production"
+      when: create_sample_table | bool
