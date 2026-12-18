@@ -1,0 +1,71 @@
+---
+- name: PostgreSQL 16 Deprovision Database and Role
+  hosts: all
+  gather_facts: false
+  become: true
+
+  vars_files:
+    - ../vars/postgres_defaults.yml
+
+  vars:
+    # Override via AAP Survey or extra_vars at launch
+    app_db_name: "appdb"
+    app_db_user: "appuser"
+    drop_db_user: true
+    confirm_drop: false
+
+    # Guardrail: never allow dropping system/core databases or roles
+    pg_protected_dbs:
+      - postgres
+      - template0
+      - template1
+    pg_protected_roles:
+      - postgres
+
+  tasks:
+    - name: Assert explicit confirmation was provided before deprovisioning
+      ansible.builtin.assert:
+        that:
+          - confirm_drop | bool
+          - app_db_name not in pg_protected_dbs
+          - (not (drop_db_user | bool)) or (app_db_user not in pg_protected_roles)
+        fail_msg: >-
+          Safety check failed! Set confirm_drop=true and ensure target database/role
+          is not in the protected system list.
+
+    - name: Terminate active client connections to target database
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        login_db: postgres
+        login_port: "{{ pg_port }}"
+        query: |
+          SELECT pg_terminate_backend(pid)
+          FROM pg_stat_activity
+          WHERE datname = %s
+            AND pid <> pg_backend_pid();
+        positional_args:
+          - "{{ app_db_name }}"
+
+    - name: Drop application database if it exists
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: "{{ app_db_name }}"
+        login_port: "{{ pg_port }}"
+        state: absent
+
+    - name: Drop application role/user if requested
+      become: true
+      become_user: postgres
+      community.postgresql.postgresql_user:
+        name: "{{ app_db_user }}"
+        login_port: "{{ pg_port }}"
+        state: absent
+      when: drop_db_user | bool
+
+    - name: Display deprovision summary
+      ansible.builtin.debug:
+        msg:
+          - "Database dropped: {{ app_db_name }}"
+          - "Role dropped ({{ drop_db_user | bool }}): {{ app_db_user }}"
