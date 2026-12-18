@@ -50,7 +50,7 @@
         login_db: "{{ app_db_name }}"
         login_port: "{{ pg_port }}"
         roles: "{{ app_db_user }}"
-        schema: public
+        objs: public
         type: schema
         privs: ALL
 
