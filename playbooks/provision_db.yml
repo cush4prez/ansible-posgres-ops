@@ -7,13 +7,6 @@
   vars_files:
     - ../vars/postgres_defaults.yml
 
-  vars:
-    # Override these via AAP Survey or extra_vars at launch
-    app_db_name: "appdb"
-    app_db_user: "appuser"
-    app_db_password: "ChangeMeInVault!"
-    create_sample_table: true
-
   tasks:
     - name: Create application database
       become: true

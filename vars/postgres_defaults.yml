@@ -16,3 +16,20 @@ pg_dead_tuple_report_limit: 10
 pg_excluded_dbs:
   - template0
   - template1
+
+# Provisioning defaults & guardrails
+app_db_name: "appdb"
+app_db_user: "appuser"
+app_db_password: "ChangeMeInVault!"
+create_sample_table: true
+
+# Deprovisioning defaults & guardrails
+drop_db_user: true
+confirm_drop: false
+
+pg_protected_dbs:
+  - postgres
+  - template0
+  - template1
+pg_protected_roles:
+  - postgres

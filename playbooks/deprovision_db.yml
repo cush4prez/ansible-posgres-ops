@@ -7,21 +7,6 @@
   vars_files:
     - ../vars/postgres_defaults.yml
 
-  vars:
-    # Override via AAP Survey or extra_vars at launch
-    app_db_name: "appdb"
-    app_db_user: "appuser"
-    drop_db_user: true
-    confirm_drop: false
-
-    # Guardrail: never allow dropping system/core databases or roles
-    pg_protected_dbs:
-      - postgres
-      - template0
-      - template1
-    pg_protected_roles:
-      - postgres
-
   tasks:
     - name: Assert explicit confirmation was provided before deprovisioning
       ansible.builtin.assert:
